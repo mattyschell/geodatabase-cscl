@@ -1,0 +1,8 @@
+# Only allow batch files whose names start with sample-
+*.bat
+!sample*.bat
+!testall.bat
+
+*.code-workspace
+*.pyc
+/scratch
