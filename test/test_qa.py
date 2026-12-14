@@ -3,7 +3,9 @@ import datetime
 import importlib
 import io
 import os
+import re
 import runpy
+import sqlite3
 import sys
 import tempfile
 import types
@@ -24,6 +26,116 @@ class AddresspointSqlTests(unittest.TestCase):
         self.assertIn('a.modified_by', sql)
         self.assertIn("to_char(a.modified_date, 'YYYY-MM-DD HH24:MI:SS.FF')", sql)
 
+    def test_zipcode_check_finds_null_and_invalid_formats(self):
+        values = [None, '', '12345', '10000', '19999', '02345', '22345',
+                  '1234', '123456', '1a345', '1 345', '12345\n', '1１２３４']
+        with sqlite3.connect(':memory:') as connection:
+            connection.execute("attach database ':memory:' as CSCL")
+            connection.execute(
+                'create table CSCL.addresspoint_evw '
+                '(addresspointid integer, zipcode text, modified_by text, modified_date text)'
+            )
+            connection.executemany(
+                'insert into CSCL.addresspoint_evw values (?, ?, ?, ?)',
+                [(index, value, 'editor', 'date') for index, value in enumerate(values)],
+            )
+            connection.create_function('to_char', 2, lambda value, fmt: str(value))
+            connection.create_function(
+                'regexp_like', 2,
+                lambda value, pattern: None if value is None else bool(re.search(pattern, value)),
+            )
+            findings = connection.execute(addresspoint.fetchsql('zipcode', 'CSCL')).fetchall()
+
+        self.assertEqual(
+            {finding[0].split(' | ')[0] for finding in findings},
+            {f'ADDRESSPOINTID {index}' for index in (0, 1, 5, 6, 7, 8, 9, 10, 11, 12)},
+        )
+
+    def test_boroughcode_check_compares_both_prefixes(self):
+        values = [
+            ('1', '1234567', '1234567'),
+            ('1', '2234567', '1234567'),
+            ('1', '1234567', '2234567'),
+            ('1', '2234567', '2234567'),
+            ('1', None, '1234567'),
+            ('1', None, '2234567'),
+            (None, '2234567', '2234567'),
+        ]
+        with sqlite3.connect(':memory:') as connection:
+            connection.execute("attach database ':memory:' as CSCL")
+            connection.execute(
+                'create table CSCL.addresspoint_evw '
+                '(addresspointid integer, boroughcode text, bin text, b7sc_actual text, '
+                'modified_by text, modified_date text)'
+            )
+            connection.executemany(
+                'insert into CSCL.addresspoint_evw values (?, ?, ?, ?, ?, ?)',
+                [(index, *value, 'editor', 'date') for index, value in enumerate(values)],
+            )
+            connection.create_function('to_char', 2, lambda value, fmt: str(value))
+            connection.create_function(
+                'substr', 3,
+                lambda value, start, length: None if value is None else value[max(start - 1, 0):][:length],
+            )
+            findings = connection.execute(addresspoint.fetchsql('boroughcode', 'CSCL')).fetchall()
+
+        self.assertEqual(
+            {finding[0] for finding in findings},
+            {f'ADDRESSPOINTID {index} | MODIFIED_BY editor | MODIFIED_DATE date' for index in (1, 2, 3, 5)},
+        )
+
+    def test_b7sc_actual_check_finds_null_and_invalid_formats(self):
+        values = [None, '', '12345678', '00000000', '1234567', '123456789',
+                  '1234a678', '1234 678', '12345678\n', '１２３４５６７８']
+        with sqlite3.connect(':memory:') as connection:
+            connection.execute("attach database ':memory:' as CSCL")
+            connection.execute(
+                'create table CSCL.addresspoint_evw '
+                '(addresspointid integer, b7sc_actual text, modified_by text, modified_date text)'
+            )
+            connection.executemany(
+                'insert into CSCL.addresspoint_evw values (?, ?, ?, ?)',
+                [(index, value, 'editor', 'date') for index, value in enumerate(values)],
+            )
+            connection.create_function('to_char', 2, lambda value, fmt: str(value))
+            connection.create_function(
+                'regexp_like', 2,
+                lambda value, pattern: None if value is None else bool(re.search(pattern, value)),
+            )
+            findings = connection.execute(addresspoint.fetchsql('b7sc_actual', 'CSCL')).fetchall()
+
+        self.assertEqual(
+            {finding[0] for finding in findings},
+            {f'ADDRESSPOINTID {index} | MODIFIED_BY editor | MODIFIED_DATE date'
+             for index in (0, 1, 4, 5, 6, 7, 8, 9)},
+        )
+
+    def test_b7sc_vanity_check_allows_null_and_finds_invalid_formats(self):
+        values = [None, '12345678', '00000000', '1234567', '123456789',
+                  '1234a678', '1234 678', '12345678\n', '１２３４５６７８']
+        with sqlite3.connect(':memory:') as connection:
+            connection.execute("attach database ':memory:' as CSCL")
+            connection.execute(
+                'create table CSCL.addresspoint_evw '
+                '(addresspointid integer, b7sc_vanity text, modified_by text, modified_date text)'
+            )
+            connection.executemany(
+                'insert into CSCL.addresspoint_evw values (?, ?, ?, ?)',
+                [(index, value, 'editor', 'date') for index, value in enumerate(values)],
+            )
+            connection.create_function('to_char', 2, lambda value, fmt: str(value))
+            connection.create_function(
+                'regexp_like', 2,
+                lambda value, pattern: None if value is None else bool(re.search(pattern, value)),
+            )
+            findings = connection.execute(addresspoint.fetchsql('b7sc_vanity', 'CSCL')).fetchall()
+
+        self.assertEqual(
+            {finding[0] for finding in findings},
+            {f'ADDRESSPOINTID {index} | MODIFIED_BY editor | MODIFIED_DATE date'
+             for index in (3, 4, 5, 6, 7, 8)},
+        )
+
     def test_rejects_unsafe_schema_and_unknown_check(self):
         for schema in ('', 'a.b', 'a;drop table x', '"CSCL"', 'a b', '1abc'):
             with self.subTest(schema=schema), self.assertRaises(ValueError):
@@ -43,20 +155,32 @@ class RunnerTests(unittest.TestCase):
 
     def test_runs_selected_modules_and_groups_findings(self):
         other = types.SimpleNamespace(CHECKSQLS=('other_check',), fetchsql=mock.Mock(return_value='other sql'))
-        self.cx_sde.selectacolumn.side_effect = [['ADDRESSPOINTID 123 | MODIFIED_BY editor'], ['other finding']]
+        self.cx_sde.selectacolumn.side_effect = [
+            ['ADDRESSPOINTID 123 | MODIFIED_BY editor'], ['borough finding'],
+            ['b7sc finding'], ['vanity finding'], ['other finding'],
+        ]
         with mock.patch.dict(self.runner.FEATURE_CLASSES, {'other': other}):
             report = self.runner.run_checks('test.sde', 'CSCL', 'CSCL.EDIT', ['addresspoint', 'other'])
 
         calls = self.cx_sde.selectacolumn.call_args_list
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 5)
         self.assertEqual(calls[0].args[0], 'test.sde')
         self.assertIn('from CSCL.addresspoint_evw', calls[0].args[1])
         self.assertEqual(calls[0].kwargs, {'setup_sql': "CALL sde.version_util.set_current_version('CSCL.EDIT')"})
         other.fetchsql.assert_called_once_with('other_check', 'CSCL')
-        self.assertEqual(calls[1].args, ('test.sde', 'other sql'))
+        self.assertIn('where a.boroughcode <> substr(a.bin, 0, 1)', calls[1].args[1])
         self.assertEqual(calls[1].kwargs, calls[0].kwargs)
+        self.assertIn('where a.b7sc_actual is null', calls[2].args[1])
+        self.assertEqual(calls[2].kwargs, calls[0].kwargs)
+        self.assertIn('where a.b7sc_vanity is not null', calls[3].args[1])
+        self.assertEqual(calls[3].kwargs, calls[0].kwargs)
+        self.assertEqual(calls[4].args, ('test.sde', 'other sql'))
+        self.assertEqual(calls[4].kwargs, calls[0].kwargs)
         self.assertIn('invalid zipcode for addresspoint:', report)
         self.assertIn('ADDRESSPOINTID 123', report)
+        self.assertIn('invalid boroughcode for addresspoint:\n     borough finding', report)
+        self.assertIn('invalid b7sc_actual for addresspoint:\n     b7sc finding', report)
+        self.assertIn('invalid b7sc_vanity for addresspoint:\n     vanity finding', report)
         self.assertIn('invalid other_check for other:', report)
 
     def test_no_findings_produces_empty_report(self):

@@ -19,3 +19,13 @@ The required arguments to run_qa.py are:
 * the unquoted Oracle schema owning the versioned views 
 * the geodatabase version name (ex `CSCL.EDIT`)
 * to qa a single featureclass use the --feature-class option (ex `--feature-class addresspoint`)
+
+### Addresspoint QA
+
+| Attribute | QA triggered when |
+| --- | --- |
+| b7sc_actual | Null or not exactly eight digits. |
+| b7sc_vanity | Not null and not exactly eight digits. |
+| boroughcode | Does not match the first digit of `bin` or `b7sc_actual`. |
+| zipcode | Null, not exactly five digits, or does not start with `1`. |
+
