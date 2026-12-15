@@ -1,4 +1,4 @@
-Code and helpers for maintaining New York City's Citywide Street Centerline (CSCL) enterprise geodatabase. Friends, this is our CSCL maintenance, our rules, the trick is never to be afraid.
+Code and helpers for maintaining New York City's Citywide Street Centerline (CSCL) enterprise geodatabase. Friends, this is our centerline maintenance, our rules, the trick is to never be afraid.
 
 ## You Will Need
 
@@ -19,6 +19,8 @@ The required arguments to run_qa.py are:
 * the unquoted Oracle schema owning the versioned views 
 * the geodatabase version name (ex `CSCL.EDIT`)
 * to qa a single featureclass use the --feature-class option (ex `--feature-class addresspoint`)
+
+After a successful QA run we always send the QA log regardless of contents.
 
 ### Addresspoint QA
 

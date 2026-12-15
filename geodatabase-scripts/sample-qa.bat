@@ -20,8 +20,12 @@ if exist "%PYTHON1%" (
     set PROPY=%PYTHON2%
 ) 
 set BATLOG=%TARGETLOGDIR%\cscl_qa.log
-echo starting QA of %QASCHEMA% version %QAVERSION% using %MYSCHEMA% on %date% at %time% > %BATLOG%
-%PROPY% run_qa.py %QASCHEMA% %QAVERSION%
-REM
-REM notification goes here
-echo. >> %BATLOG% completed QA of %QASCHEMA% version %QAVERSION% using %MYSCHEMA% on %date% at %time% >> %BATLOG%
+echo starting QA of %QASCHEMA% version %QAVERSION% using %MYSCHEMA% on %date% at %time% > "%BATLOG%"
+"%PROPY%" "%CSCL%run_qa.py" "%QASCHEMA%" "%QAVERSION%"
+if errorlevel 1 exit /b 1
+"%PROPY%" "%CSCL%notify.py" "QA of %QASCHEMA% version %QAVERSION%" "%NOTIFY%" "qa-%QASCHEMA%-%QAVERSION%-" >> "%BATLOG%" 2>&1
+if errorlevel 1 (
+    echo Notification failed. >> "%BATLOG%"
+    exit /b 1
+)
+echo completed QA of %QASCHEMA% version %QAVERSION% using %MYSCHEMA% on %date% at %time% >> "%BATLOG%"

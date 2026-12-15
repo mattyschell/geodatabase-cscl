@@ -6,6 +6,7 @@ import os
 import re
 import runpy
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import types
@@ -24,7 +25,12 @@ class AddresspointSqlTests(unittest.TestCase):
         self.assertIn('where a.zipcode is null', sql)
         self.assertIn("to_char(a.addresspointid, 'TM9')", sql)
         self.assertIn('a.modified_by', sql)
-        self.assertIn("to_char(a.modified_date, 'YYYY-MM-DD HH24:MI:SS.FF')", sql)
+        for check in addresspoint.CHECKSQLS:
+            with self.subTest(check=check):
+                self.assertIn(
+                    "to_char(a.modified_date, 'YYYY-MM-DD HH24:MI:SS')",
+                    addresspoint.fetchsql(check, 'CSCL'),
+                )
 
     def test_zipcode_check_finds_null_and_invalid_formats(self):
         values = [None, '', '12345', '10000', '19999', '02345', '22345',
@@ -142,6 +148,67 @@ class AddresspointSqlTests(unittest.TestCase):
                 addresspoint.fetchsql('zipcode', schema)
         with self.assertRaises(ValueError):
             addresspoint.fetchsql('unknown', 'CSCL')
+
+
+class NotificationTests(unittest.TestCase):
+    def test_sends_clean_and_failing_qa_logs(self):
+        with tempfile.TemporaryDirectory() as logdir:
+            logfile = Path(logdir) / 'qa-CSCL-SDE.DEFAULT-20261214-120000.log'
+            env = {'TARGETLOGDIR': logdir, 'NOTIFYFROM': 'sender@example.test', 'SMTPFROM': 'smtp.example.test'}
+            argv = ['notify.py', 'CSCL QA', 'recipient@example.test', 'qa-CSCL-SDE.DEFAULT-']
+            for content in ('No QA findings.\n', 'invalid zipcode for addresspoint:\n'):
+                with self.subTest(content=content):
+                    logfile.write_text(content, encoding='utf-8')
+                    with mock.patch.dict(os.environ, env), mock.patch.object(sys, 'argv', argv), \
+                            mock.patch('smtplib.SMTP') as smtp:
+                        runpy.run_path(str(Path(__file__).resolve().parents[1] / 'notify.py'), run_name='__main__')
+                    sendmail = smtp.return_value.__enter__.return_value.sendmail
+                    sendmail.assert_called_once()
+                    self.assertIn(content.strip(), sendmail.call_args.args[2])
+
+    def test_rejects_obsolete_log_filter_argument(self):
+        argv = ['notify.py', 'CSCL QA', 'recipient@example.test', 'qa-CSCL-SDE.DEFAULT-', 'ERROR']
+        with mock.patch.object(sys, 'argv', argv), self.assertRaisesRegex(SystemExit, 'Usage:'):
+            runpy.run_path(str(Path(__file__).resolve().parents[1] / 'notify.py'), run_name='__main__')
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'requires Windows batch execution')
+class BatchTests(unittest.TestCase):
+    def test_completion_and_notification_failure_are_logged(self):
+        batch = Path(__file__).resolve().parents[1] / 'geodatabase-scripts' / 'sample-qa.bat'
+        commands = batch.read_text().split('set BATLOG=', 1)[1]
+        with tempfile.TemporaryDirectory(prefix='qa batch ') as directory:
+            root = Path(directory)
+            scripts = root / 'scripts'
+            scripts.mkdir()
+            (scripts / 'run_qa.py').write_text('print("QA finished")\n', encoding='utf-8')
+            (scripts / 'notify.py').write_text(
+                'import os, sys\nprint("notification output")\n'
+                'sys.exit(int(os.environ["NOTIFY_EXIT"]))\n',
+                encoding='utf-8',
+            )
+            test_batch = root / 'test.bat'
+            test_batch.write_text('set BATLOG=' + commands, encoding='utf-8')
+            logdir = root / 'logs'
+            logdir.mkdir()
+            env = dict(os.environ, TARGETLOGDIR=str(logdir), CSCL=str(scripts) + os.sep,
+                       PROPY=sys.executable, QASCHEMA='CSCL', QAVERSION='CSCL.EDIT',
+                       MYSCHEMA='QA', NOTIFY='recipient@example.test')
+            for exit_code in (0, 1):
+                with self.subTest(notification_exit=exit_code):
+                    env['NOTIFY_EXIT'] = str(exit_code)
+                    result = subprocess.run(
+                        [os.environ['COMSPEC'], '/d', '/c', str(test_batch)],
+                        cwd=root, env=env, capture_output=True, text=True,
+                    )
+                    log = (logdir / 'cscl_qa.log').read_text()
+                    self.assertEqual(result.returncode, exit_code, result.stderr)
+                    self.assertIn('notification output', log)
+                    if exit_code:
+                        self.assertIn('Notification failed.', log)
+                        self.assertNotIn('completed QA', log)
+                    else:
+                        self.assertIn('completed QA of CSCL version CSCL.EDIT', log)
 
 
 class RunnerTests(unittest.TestCase):

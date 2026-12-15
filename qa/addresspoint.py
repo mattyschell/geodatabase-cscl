@@ -37,7 +37,7 @@ def fetchsql(whichsql, schema):
     return (
         "select 'ADDRESSPOINTID ' || to_char(a.addresspointid, 'TM9') "
         "|| ' | MODIFIED_BY ' || a.modified_by "
-        "|| ' | MODIFIED_DATE ' || to_char(a.modified_date, 'YYYY-MM-DD HH24:MI:SS.FF') "
+        "|| ' | MODIFIED_DATE ' || to_char(a.modified_date, 'YYYY-MM-DD HH24:MI:SS') "
         f"from {schema}.addresspoint_evw a "
         f"{condition}"
     )
