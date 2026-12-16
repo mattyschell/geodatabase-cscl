@@ -64,7 +64,7 @@ def main():
         if report:
             logger.error(report)
         else:
-            logger.info('No QA findings.')
+            logger.info('We love to see it. All checks passed.')
     finally:
         logger.removeHandler(handler)
         handler.close()

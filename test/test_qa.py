@@ -90,6 +90,56 @@ class AddresspointSqlTests(unittest.TestCase):
             {f'ADDRESSPOINTID {index} | MODIFIED_BY editor | MODIFIED_DATE date' for index in (1, 2, 3, 5)},
         )
 
+    def test_bin_check_finds_null_out_of_range_and_second_digit_eight(self):
+        values = [None, 0, 999999, 1000000, 1799999, 1800000, 1899999,
+                  1900000, 2800000, 5800000, 5899999, 5900000, 5999999, 6000000]
+        with sqlite3.connect(':memory:') as connection:
+            connection.execute("attach database ':memory:' as CSCL")
+            connection.execute(
+                'create table CSCL.addresspoint_evw '
+                '(addresspointid integer, bin integer, modified_by text, modified_date text)'
+            )
+            connection.executemany(
+                'insert into CSCL.addresspoint_evw values (?, ?, ?, ?)',
+                [(index, value, 'editor', 'date') for index, value in enumerate(values)],
+            )
+            connection.create_function('to_char', 2, lambda value, fmt: None if value is None else str(value))
+            findings = connection.execute(addresspoint.fetchsql('bin', 'CSCL')).fetchall()
+
+        self.assertEqual(
+            {finding[0] for finding in findings},
+            {f'ADDRESSPOINTID {index} | MODIFIED_BY editor | MODIFIED_DATE date'
+             for index in (0, 1, 2, 5, 6, 8, 9, 10, 13)},
+        )
+
+    def test_modified_by_checks_only_dates_within_last_year(self):
+        now = '2026-12-15 12:00:00'
+        values = [
+            (None, None),
+            ('editor', None),
+            (None, '2025-12-15 11:59:59'),
+            (None, '2025-12-15 12:00:00'),
+            (None, '2026-06-15 12:00:00'),
+            ('editor', '2026-06-15 12:00:00'),
+            (None, now),
+            (None, '2026-12-15 12:00:01'),
+        ]
+        with sqlite3.connect(':memory:') as connection:
+            connection.execute("attach database ':memory:' as CSCL")
+            connection.execute(
+                'create table CSCL.addresspoint_evw '
+                '(addresspointid integer, modified_by text, modified_date text, sysdate text)'
+            )
+            connection.executemany(
+                'insert into CSCL.addresspoint_evw values (?, ?, ?, ?)',
+                [(index, editor, date, now) for index, (editor, date) in enumerate(values)],
+            )
+            connection.create_function('add_months', 2, lambda date, months: '2025-12-15 12:00:00')
+            sql = addresspoint.fetchsql('modified_by', 'CSCL')
+            findings = connection.execute('select a.addresspointid ' + sql[sql.index('from CSCL.'):]).fetchall()
+
+        self.assertEqual(findings, [(3,), (4,), (6,)])
+
     def test_b7sc_actual_check_finds_null_and_invalid_formats(self):
         values = [None, '', '12345678', '00000000', '1234567', '123456789',
                   '1234a678', '1234 678', '12345678\n', '１２３４５６７８']
@@ -156,7 +206,7 @@ class NotificationTests(unittest.TestCase):
             logfile = Path(logdir) / 'qa-CSCL-SDE.DEFAULT-20261214-120000.log'
             env = {'TARGETLOGDIR': logdir, 'NOTIFYFROM': 'sender@example.test', 'SMTPFROM': 'smtp.example.test'}
             argv = ['notify.py', 'CSCL QA', 'recipient@example.test', 'qa-CSCL-SDE.DEFAULT-']
-            for content in ('No QA findings.\n', 'invalid zipcode for addresspoint:\n'):
+            for content in ('We love to see it. All checks passed.\n', 'invalid zipcode for addresspoint:\n'):
                 with self.subTest(content=content):
                     logfile.write_text(content, encoding='utf-8')
                     with mock.patch.dict(os.environ, env), mock.patch.object(sys, 'argv', argv), \
@@ -224,13 +274,13 @@ class RunnerTests(unittest.TestCase):
         other = types.SimpleNamespace(CHECKSQLS=('other_check',), fetchsql=mock.Mock(return_value='other sql'))
         self.cx_sde.selectacolumn.side_effect = [
             ['ADDRESSPOINTID 123 | MODIFIED_BY editor'], ['borough finding'],
-            ['b7sc finding'], ['vanity finding'], ['other finding'],
+            ['b7sc finding'], ['vanity finding'], ['bin finding'], ['editor finding'], ['other finding'],
         ]
         with mock.patch.dict(self.runner.FEATURE_CLASSES, {'other': other}):
             report = self.runner.run_checks('test.sde', 'CSCL', 'CSCL.EDIT', ['addresspoint', 'other'])
 
         calls = self.cx_sde.selectacolumn.call_args_list
-        self.assertEqual(len(calls), 5)
+        self.assertEqual(len(calls), 7)
         self.assertEqual(calls[0].args[0], 'test.sde')
         self.assertIn('from CSCL.addresspoint_evw', calls[0].args[1])
         self.assertEqual(calls[0].kwargs, {'setup_sql': "CALL sde.version_util.set_current_version('CSCL.EDIT')"})
@@ -241,13 +291,19 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(calls[2].kwargs, calls[0].kwargs)
         self.assertIn('where a.b7sc_vanity is not null', calls[3].args[1])
         self.assertEqual(calls[3].kwargs, calls[0].kwargs)
-        self.assertEqual(calls[4].args, ('test.sde', 'other sql'))
+        self.assertIn('where a.bin is null', calls[4].args[1])
         self.assertEqual(calls[4].kwargs, calls[0].kwargs)
+        self.assertIn('where a.modified_date >= add_months(sysdate, -12)', calls[5].args[1])
+        self.assertEqual(calls[5].kwargs, calls[0].kwargs)
+        self.assertEqual(calls[6].args, ('test.sde', 'other sql'))
+        self.assertEqual(calls[6].kwargs, calls[0].kwargs)
         self.assertIn('invalid zipcode for addresspoint:', report)
         self.assertIn('ADDRESSPOINTID 123', report)
         self.assertIn('invalid boroughcode for addresspoint:\n     borough finding', report)
         self.assertIn('invalid b7sc_actual for addresspoint:\n     b7sc finding', report)
         self.assertIn('invalid b7sc_vanity for addresspoint:\n     vanity finding', report)
+        self.assertIn('invalid bin for addresspoint:\n     bin finding', report)
+        self.assertIn('invalid modified_by for addresspoint:\n     editor finding', report)
         self.assertIn('invalid other_check for other:', report)
 
     def test_no_findings_produces_empty_report(self):
@@ -303,7 +359,7 @@ class RunnerTests(unittest.TestCase):
             self.assertRegex(logs[0].name, r'^qa-NYCSCL-CSCL\.EDIT-\d{8}-\d{6}\.log$')
             self.assertEqual(
                 logs[0].read_text(encoding='utf-8'),
-                'Data owner schema: NYCSCL\nVersion: CSCL.EDIT\nNo QA findings.\n',
+                'Data owner schema: NYCSCL\nVersion: CSCL.EDIT\nWe love to see it. All checks passed.\n',
             )
 
     def test_log_filename_escapes_version_path_characters(self):

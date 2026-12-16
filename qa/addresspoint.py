@@ -1,7 +1,8 @@
 import re
 
 
-CHECKSQLS = ('zipcode', 'boroughcode', 'b7sc_actual', 'b7sc_vanity')
+CHECKSQLS = ('zipcode', 'boroughcode', 'b7sc_actual', 'b7sc_vanity', 'bin',
+             'modified_by')
 
 
 def fetchsql(whichsql, schema):
@@ -30,6 +31,19 @@ def fetchsql(whichsql, schema):
             "where a.b7sc_vanity is not null "
             "and (length(a.b7sc_vanity) <> 8 "
             "or not regexp_like(a.b7sc_vanity, '^[0-9]{8}$'))"
+        )
+    elif whichsql == 'bin':
+        condition = (
+            "where a.bin is null "
+            "or a.bin < 1000000 "
+            "or a.bin >= 6000000 "
+            "or substr(to_char(a.bin, 'TM9'), 2, 1) = '8'"
+        )
+    elif whichsql == 'modified_by':
+        condition = (
+            "where a.modified_date >= add_months(sysdate, -12) "
+            "and a.modified_date <= sysdate "
+            "and a.modified_by is null"
         )
     else:
         raise ValueError(f'unsupported addresspoint QA check: {whichsql}')
