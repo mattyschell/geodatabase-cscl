@@ -1,15 +1,22 @@
 import re
 
 
-CHECKSQLS = ('zipcode', 'boroughcode', 'b7sc_actual', 'b7sc_vanity', 'bin',
-             'modified_by')
+CHECKSQLS = ('addresspointid', 'zipcode', 'boroughcode', 'b7sc_actual',
+             'b7sc_vanity', 'bin', 'modified_by')
 
 
 def fetchsql(whichsql, schema):
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_$#]*', schema, flags=re.ASCII):
         raise ValueError('schema must be an unquoted Oracle identifier')
 
-    if whichsql == 'zipcode':
+    if whichsql == 'addresspointid':
+        condition = (
+            "where a.addresspointid is null "
+            "or a.addresspointid < 1 "
+            "or a.addresspointid > 100000000 "
+            "or mod(a.addresspointid, 1) <> 0"
+        )
+    elif whichsql == 'zipcode':
         condition = (
             "where a.zipcode is null "
             "or length(a.zipcode) <> 5 "

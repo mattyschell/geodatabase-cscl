@@ -19,6 +19,39 @@ from qa import addresspoint
 
 
 class AddresspointSqlTests(unittest.TestCase):
+    def test_addresspointid_check_finds_null_out_of_range_and_non_integer_ids(self):
+        values = [None, 0, 1, 100000000, 100000001, -1, 1234.5]
+        with sqlite3.connect(':memory:') as connection:
+            connection.execute("attach database ':memory:' as CSCL")
+            connection.execute(
+                'create table CSCL.addresspoint_evw '
+                '(addresspointid real, modified_by text, modified_date text)'
+            )
+            connection.executemany(
+                'insert into CSCL.addresspoint_evw values (?, ?, ?)',
+                [(value, 'editor', 'date') for value in values],
+            )
+            connection.create_function(
+                'mod', 2,
+                lambda value, divisor: None if value is None else value % divisor,
+            )
+            connection.create_function(
+                'to_char', 2,
+                lambda value, fmt: 'None' if value is None else str(value),
+            )
+            findings = connection.execute(addresspoint.fetchsql('addresspointid', 'CSCL')).fetchall()
+
+        self.assertEqual(
+            {finding[0] for finding in findings},
+            {
+                'ADDRESSPOINTID None | MODIFIED_BY editor | MODIFIED_DATE date',
+                'ADDRESSPOINTID 0.0 | MODIFIED_BY editor | MODIFIED_DATE date',
+                'ADDRESSPOINTID 100000001.0 | MODIFIED_BY editor | MODIFIED_DATE date',
+                'ADDRESSPOINTID -1.0 | MODIFIED_BY editor | MODIFIED_DATE date',
+                'ADDRESSPOINTID 1234.5 | MODIFIED_BY editor | MODIFIED_DATE date',
+            },
+        )
+
     def test_zipcode_check_uses_schema_and_reports_editor_details(self):
         sql = addresspoint.fetchsql('zipcode', 'CSCL')
         self.assertIn('from CSCL.addresspoint_evw a', sql)
@@ -273,30 +306,35 @@ class RunnerTests(unittest.TestCase):
     def test_runs_selected_modules_and_groups_findings(self):
         other = types.SimpleNamespace(CHECKSQLS=('other_check',), fetchsql=mock.Mock(return_value='other sql'))
         self.cx_sde.selectacolumn.side_effect = [
-            ['ADDRESSPOINTID 123 | MODIFIED_BY editor'], ['borough finding'],
+            ['addresspointid finding'], ['ADDRESSPOINTID 123 | MODIFIED_BY editor'], ['borough finding'],
             ['b7sc finding'], ['vanity finding'], ['bin finding'], ['editor finding'], ['other finding'],
         ]
         with mock.patch.dict(self.runner.FEATURE_CLASSES, {'other': other}):
             report = self.runner.run_checks('test.sde', 'CSCL', 'CSCL.EDIT', ['addresspoint', 'other'])
 
         calls = self.cx_sde.selectacolumn.call_args_list
-        self.assertEqual(len(calls), 7)
+        self.assertEqual(len(calls), 8)
         self.assertEqual(calls[0].args[0], 'test.sde')
         self.assertIn('from CSCL.addresspoint_evw', calls[0].args[1])
         self.assertEqual(calls[0].kwargs, {'setup_sql': "CALL sde.version_util.set_current_version('CSCL.EDIT')"})
         other.fetchsql.assert_called_once_with('other_check', 'CSCL')
-        self.assertIn('where a.boroughcode <> substr(a.bin, 0, 1)', calls[1].args[1])
+        self.assertIn('where a.addresspointid is null', calls[0].args[1])
+        self.assertIn('where a.zipcode is null', calls[1].args[1])
         self.assertEqual(calls[1].kwargs, calls[0].kwargs)
-        self.assertIn('where a.b7sc_actual is null', calls[2].args[1])
+        self.assertIn('where a.boroughcode <> substr(a.bin, 0, 1)', calls[2].args[1])
         self.assertEqual(calls[2].kwargs, calls[0].kwargs)
-        self.assertIn('where a.b7sc_vanity is not null', calls[3].args[1])
+        self.assertIn('where a.b7sc_actual is null', calls[3].args[1])
         self.assertEqual(calls[3].kwargs, calls[0].kwargs)
-        self.assertIn('where a.bin is null', calls[4].args[1])
+        self.assertIn('where a.b7sc_vanity is not null', calls[4].args[1])
         self.assertEqual(calls[4].kwargs, calls[0].kwargs)
-        self.assertIn('where a.modified_date >= add_months(sysdate, -12)', calls[5].args[1])
+        self.assertIn('where a.bin is null', calls[5].args[1])
         self.assertEqual(calls[5].kwargs, calls[0].kwargs)
-        self.assertEqual(calls[6].args, ('test.sde', 'other sql'))
+        self.assertIn('where a.modified_date >= add_months(sysdate, -12)', calls[6].args[1])
         self.assertEqual(calls[6].kwargs, calls[0].kwargs)
+        self.assertEqual(calls[7].args, ('test.sde', 'other sql'))
+        self.assertEqual(calls[7].kwargs, calls[0].kwargs)
+        self.assertIn('invalid addresspointid for addresspoint:', report)
+        self.assertIn('addresspointid finding', report)
         self.assertIn('invalid zipcode for addresspoint:', report)
         self.assertIn('ADDRESSPOINTID 123', report)
         self.assertIn('invalid boroughcode for addresspoint:\n     borough finding', report)
