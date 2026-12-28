@@ -173,6 +173,28 @@ class AddresspointSqlTests(unittest.TestCase):
 
         self.assertEqual(findings, [(3,), (4,), (6,)])
 
+    def test_created_date_check_finds_missing_creation_metadata(self):
+        values = [
+            ('2000-01-01', 'creator'),
+            (None, 'creator'),
+            ('2000-01-01', None),
+            (None, None),
+        ]
+        with sqlite3.connect(':memory:') as connection:
+            connection.execute("attach database ':memory:' as CSCL")
+            connection.execute(
+                'create table CSCL.addresspoint_evw '
+                '(addresspointid integer, created_date text, created_by text)'
+            )
+            connection.executemany(
+                'insert into CSCL.addresspoint_evw values (?, ?, ?)',
+                [(index, *value) for index, value in enumerate(values)],
+            )
+            sql = addresspoint.fetchsql('created_date', 'CSCL')
+            findings = connection.execute('select a.addresspointid ' + sql[sql.index('from CSCL.'):]).fetchall()
+
+        self.assertEqual(findings, [(1,), (2,), (3,)])
+
     def test_b7sc_actual_check_finds_null_and_invalid_formats(self):
         values = [None, '', '12345678', '00000000', '1234567', '123456789',
                   '1234a678', '1234 678', '12345678\n', '１２３４５６７８']
@@ -307,13 +329,14 @@ class RunnerTests(unittest.TestCase):
         other = types.SimpleNamespace(CHECKSQLS=('other_check',), fetchsql=mock.Mock(return_value='other sql'))
         self.cx_sde.selectacolumn.side_effect = [
             ['addresspointid finding'], ['ADDRESSPOINTID 123 | MODIFIED_BY editor'], ['borough finding'],
-            ['b7sc finding'], ['vanity finding'], ['bin finding'], ['editor finding'], ['other finding'],
+            ['b7sc finding'], ['vanity finding'], ['bin finding'], ['editor finding'], ['creation finding'],
+            ['other finding'],
         ]
         with mock.patch.dict(self.runner.FEATURE_CLASSES, {'other': other}):
             report = self.runner.run_checks('test.sde', 'CSCL', 'CSCL.EDIT', ['addresspoint', 'other'])
 
         calls = self.cx_sde.selectacolumn.call_args_list
-        self.assertEqual(len(calls), 8)
+        self.assertEqual(len(calls), 9)
         self.assertEqual(calls[0].args[0], 'test.sde')
         self.assertIn('from CSCL.addresspoint_evw', calls[0].args[1])
         self.assertEqual(calls[0].kwargs, {'setup_sql': "CALL sde.version_util.set_current_version('CSCL.EDIT')"})
@@ -331,8 +354,10 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(calls[5].kwargs, calls[0].kwargs)
         self.assertIn('where a.modified_date >= add_months(sysdate, -12)', calls[6].args[1])
         self.assertEqual(calls[6].kwargs, calls[0].kwargs)
-        self.assertEqual(calls[7].args, ('test.sde', 'other sql'))
+        self.assertIn('where a.created_date is null or a.created_by is null', calls[7].args[1])
         self.assertEqual(calls[7].kwargs, calls[0].kwargs)
+        self.assertEqual(calls[8].args, ('test.sde', 'other sql'))
+        self.assertEqual(calls[8].kwargs, calls[0].kwargs)
         self.assertIn('invalid addresspointid for addresspoint:', report)
         self.assertIn('addresspointid finding', report)
         self.assertIn('invalid zipcode for addresspoint:', report)
@@ -342,6 +367,7 @@ class RunnerTests(unittest.TestCase):
         self.assertIn('invalid b7sc_vanity for addresspoint:\n     vanity finding', report)
         self.assertIn('invalid bin for addresspoint:\n     bin finding', report)
         self.assertIn('invalid modified_by for addresspoint:\n     editor finding', report)
+        self.assertIn('invalid created_date for addresspoint:\n     creation finding', report)
         self.assertIn('invalid other_check for other:', report)
 
     def test_no_findings_produces_empty_report(self):

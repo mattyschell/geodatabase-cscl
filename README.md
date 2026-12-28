@@ -31,6 +31,7 @@ After a successful QA run we always send the QA log regardless of contents.
 | b7sc_vanity | Not null and not exactly eight digits. |
 | bin | Null, less than 1000000, at least 6000000, or has `8` as its second digit. |
 | boroughcode | Does not match the first digit of `bin` or `b7sc_actual`. |
+| created_date | `created_date` or `created_by` is null. |
 | modified_by | `modified_by` is null and `modified_date` is within the last year. |
 | zipcode | Null, not exactly five digits, or does not start with `1`. |
 

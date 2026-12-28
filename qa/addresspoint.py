@@ -2,7 +2,7 @@ import re
 
 
 CHECKSQLS = ('addresspointid', 'zipcode', 'boroughcode', 'b7sc_actual',
-             'b7sc_vanity', 'bin', 'modified_by')
+             'b7sc_vanity', 'bin', 'modified_by', 'created_date')
 
 
 def fetchsql(whichsql, schema):
@@ -51,6 +51,11 @@ def fetchsql(whichsql, schema):
             "where a.modified_date >= add_months(sysdate, -12) "
             "and a.modified_date <= sysdate "
             "and a.modified_by is null"
+        )
+    elif whichsql == 'created_date':
+        condition = (
+            "where a.created_date is null "
+            "or a.created_by is null"
         )
     else:
         raise ValueError(f'unsupported addresspoint QA check: {whichsql}')
